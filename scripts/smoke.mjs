@@ -120,6 +120,53 @@ check("REQUIRE_ACTOR rejects act without sub", (await strictRpc(await mint({ scp
 check("REQUIRE_ACTOR accepts user + agent token", (await strictRpc(readTok)).status === 200);
 strictServer.close();
 
+// Per-team scoping: ENFORCE_TEAM_SCOPING with a "team" claim
+const teamApp = createApp({ issuer, audience: AUDIENCE, requiredScopes: [], jwksUri, enforceTeamScoping: true, teamClaim: "team", disabled: false });
+const teamServer = await new Promise((r) => { const s = teamApp.listen(0, () => r(s)); });
+const teamBase = `http://127.0.0.1:${teamServer.address().port}`;
+const tcall = async (token, name, args = {}) => {
+  const r = await fetch(`${teamBase}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return (await r.json()).result;
+};
+const body = (r) => r?.content?.[0]?.text ?? "";
+const isErr = (r) => r?.isError === true;
+
+const ferrariUser = await mint({ scp: ["f1:read", "f1:write"], team: "ferrari" });
+const mclarenUser = await mint({ scp: ["f1:read", "f1:write"], team: "mclaren" });
+const bothUser = await mint({ scp: ["f1:read", "f1:write"], team: ["ferrari", "mclaren"] });
+const allUser = await mint({ scp: ["f1:read", "f1:write"], team: "all" });
+const noTeamUser = await mint({ scp: ["f1:read", "f1:write"] });
+
+check("team: ferrari user reads own parts", body(await tcall(ferrariUser, "get_parts_inventory", { teamId: "ferrari" })).includes("Front wing"));
+check("team: ferrari user denied McLaren parts", isErr(await tcall(ferrariUser, "get_parts_inventory", { teamId: "mclaren" })));
+check("team: ferrari user denied ordering for McLaren", isErr(await tcall(ferrariUser, "order_part", { teamId: "mclaren", partId: "mclaren-p2", quantity: 1 })));
+check("team: ferrari user orders for Ferrari", body(await tcall(ferrariUser, "order_part", { teamId: "ferrari", partId: "ferrari-p2", quantity: 1 })).includes("ORD-"));
+check("team: ferrari user denied McLaren strategy", isErr(await tcall(ferrariUser, "update_race_strategy", { teamId: "mclaren", raceId: "r1", plannedStops: 1, tires: ["soft", "hard"] })));
+const fTeams = body(await tcall(ferrariUser, "list_teams"));
+check("team: list_teams shows only Ferrari", fTeams.includes("ferrari") && !fTeams.includes("mclaren"), fTeams);
+const fDrivers = body(await tcall(ferrariUser, "list_drivers"));
+check("team: list_drivers shows only Ferrari drivers", fDrivers.includes("fer-1") && !fDrivers.includes("mcl-1"), fDrivers);
+check("team: McLaren driver stats denied for Ferrari user", isErr(await tcall(ferrariUser, "get_driver_stats", { driverId: "mcl-1" })));
+check("team: McLaren lap times denied for Ferrari user", isErr(await tcall(ferrariUser, "get_lap_times", { raceId: "r1", driverId: "mcl-1" })));
+check("team: own driver lap times allowed", body(await tcall(ferrariUser, "get_lap_times", { raceId: "r1", driverId: "fer-1" })).includes("laps"));
+check("team: race results stay public", body(await tcall(ferrariUser, "get_race_results", { raceId: "r1" })).includes("mcl-1"));
+check("team: standings stay public", body(await tcall(ferrariUser, "get_standings")).includes("mclaren"));
+check("team: McLaren user sees McLaren, not Ferrari", body(await tcall(mclarenUser, "get_parts_inventory", { teamId: "mclaren" })).includes("Front wing") && isErr(await tcall(mclarenUser, "get_parts_inventory", { teamId: "ferrari" })));
+const bTeams = body(await tcall(bothUser, "list_teams"));
+check("team: array claim grants both teams", bTeams.includes("ferrari") && bTeams.includes("mclaren"));
+const aTeams = body(await tcall(allUser, "list_teams"));
+check("team: 'all' grants both teams", aTeams.includes("ferrari") && aTeams.includes("mclaren"));
+check("team: no team claim is denied", isErr(await tcall(noTeamUser, "get_parts_inventory", { teamId: "ferrari" })) && isErr(await tcall(noTeamUser, "list_teams")));
+check("team: no team claim still reads public data", body(await tcall(noTeamUser, "get_standings")).includes("drivers"));
+const whoTeam = JSON.parse(body(await tcall(ferrariUser, "whoami")));
+check("team: whoami reports team access", whoTeam.teamScopingEnforced === true && whoTeam.accessibleTeams.join() === "ferrari" && whoTeam.teams.join() === "ferrari", JSON.stringify(whoTeam));
+check("team: scopes still apply on top", isErr(await tcall(await mint({ scp: ["f1:read"], team: "ferrari" }), "order_part", { teamId: "ferrari", partId: "ferrari-p2", quantity: 1 })));
+teamServer.close();
+
 console.log(`\n${n - failed}/${n} checks passed`);
 appServer.close();
 jwksServer.close();

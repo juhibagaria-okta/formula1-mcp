@@ -48,13 +48,14 @@ export const TOOL_SCOPES: Record<string, string[] | null> = {
 
 type Extra = { authInfo?: { scopes?: string[]; extra?: Record<string, unknown> } };
 
+const ALL_TEAMS: TeamId[] = teams.map((t) => t.id);
 const teamId = z.enum(["ferrari", "mclaren"]).describe("Team id: 'ferrari' or 'mclaren'.");
 const tire = z.enum(["soft", "medium", "hard"]);
 
 const ok = (data: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 const fail = (message: string): CallToolResult => ({ isError: true, content: [{ type: "text", text: message }] });
 
-/** Returns an error result if the caller's token lacks the scope this tool needs. */
+/** Returns an error result if the caller's token lacks every scope this tool accepts. */
 function denied(tool: string, extra: Extra): CallToolResult | undefined {
   const allowed = TOOL_SCOPES[tool];
   if (!allowed) return undefined;
@@ -64,18 +65,47 @@ function denied(tool: string, extra: Extra): CallToolResult | undefined {
     : fail(`Forbidden: tool '${tool}' requires one of these scopes: ${allowed.join(", ")}.`);
 }
 
+/**
+ * Per-team scoping (opt-in via ENFORCE_TEAM_SCOPING). When on, team-specific tools only
+ * serve the teams named in the token's team claim ("ferrari", "mclaren", or "all").
+ * Competition-wide data (race results, standings) is public and never restricted.
+ */
+function teamAccess(extra: Extra): { enforced: boolean; teams: TeamId[] } {
+  if (extra.authInfo?.extra?.enforceTeamScoping !== true) return { enforced: false, teams: ALL_TEAMS };
+  const claims = (extra.authInfo?.extra?.claims ?? {}) as Partial<CallerClaims>;
+  const claimed = claims.teams ?? [];
+  if (claimed.includes("all")) return { enforced: true, teams: ALL_TEAMS };
+  return { enforced: true, teams: ALL_TEAMS.filter((id) => claimed.includes(id)) };
+}
+
+function teamDenied(extra: Extra, id: TeamId): CallToolResult | undefined {
+  const access = teamAccess(extra);
+  if (access.teams.includes(id)) return undefined;
+  return fail(
+    access.teams.length
+      ? `Forbidden: your token grants team data for ${access.teams.join(", ")} only, not '${id}'.`
+      : "Forbidden: team scoping is enforced and the token has no team claim.",
+  );
+}
+
 export function registerTools(server: McpServer) {
   server.registerTool(
     "list_teams",
-    { description: "List both Formula 1 teams (Ferrari and McLaren) with base and team principal." },
-    async (extra: Extra) => denied("list_teams", extra) ?? ok(teams),
+    { description: "List the Formula 1 teams you may access (Ferrari and McLaren) with base and team principal." },
+    async (extra: Extra) => {
+      const d = denied("list_teams", extra);
+      if (d) return d;
+      const access = teamAccess(extra);
+      if (access.enforced && access.teams.length === 0) return teamDenied(extra, "ferrari")!;
+      return ok(teams.filter((t) => access.teams.includes(t.id)));
+    },
   );
 
   server.registerTool(
     "get_team",
     { description: "Get one team's details together with its drivers.", inputSchema: { teamId } },
     async ({ teamId: id }, extra: Extra) => {
-      const d = denied("get_team", extra);
+      const d = denied("get_team", extra) ?? teamDenied(extra, id);
       if (d) return d;
       const team = teams.find((t) => t.id === id);
       return team ? ok({ ...team, drivers: drivers.filter((x) => x.teamId === id) }) : fail(`Unknown team '${id}'.`);
@@ -85,11 +115,21 @@ export function registerTools(server: McpServer) {
   server.registerTool(
     "list_drivers",
     {
-      description: "List drivers, optionally filtered by team.",
+      description: "List drivers, optionally filtered by team. Only returns teams you may access.",
       inputSchema: { teamId: teamId.optional() },
     },
-    async ({ teamId: id }, extra: Extra) =>
-      denied("list_drivers", extra) ?? ok(drivers.filter((x) => !id || x.teamId === id)),
+    async ({ teamId: id }, extra: Extra) => {
+      const d = denied("list_drivers", extra);
+      if (d) return d;
+      if (id) {
+        const t = teamDenied(extra, id);
+        if (t) return t;
+        return ok(drivers.filter((x) => x.teamId === id));
+      }
+      const access = teamAccess(extra);
+      if (access.enforced && access.teams.length === 0) return teamDenied(extra, "ferrari")!;
+      return ok(drivers.filter((x) => access.teams.includes(x.teamId)));
+    },
   );
 
   server.registerTool(
@@ -102,14 +142,15 @@ export function registerTools(server: McpServer) {
       const d = denied("get_driver_stats", extra);
       if (d) return d;
       const driver = findDriver(driverId);
-      return driver ? ok({ ...driver, ...driverStats(driverId) }) : fail(`Unknown driver '${driverId}'.`);
+      if (!driver) return fail(`Unknown driver '${driverId}'.`);
+      return teamDenied(extra, driver.teamId) ?? ok({ ...driver, ...driverStats(driverId) });
     },
   );
 
   server.registerTool(
     "get_race_results",
     {
-      description: "Get the finishing order and points for one race.",
+      description: "Get the finishing order and points for one race. Competition-wide, so it covers both teams.",
       inputSchema: { raceId: z.string().describe("Race id 'r1' to 'r6'.") },
     },
     async ({ raceId }, extra: Extra) => {
@@ -123,7 +164,7 @@ export function registerTools(server: McpServer) {
   server.registerTool(
     "get_lap_times",
     {
-      description: "Get lap-by-lap times and tire compound for one driver in one race.",
+      description: "Get lap-by-lap times and tire compound for one driver in one race (team-private telemetry).",
       inputSchema: { raceId: z.string(), driverId: z.string() },
     },
     async ({ raceId, driverId }, extra: Extra) => {
@@ -131,21 +172,22 @@ export function registerTools(server: McpServer) {
       if (d) return d;
       const race = findRace(raceId);
       if (!race) return fail(`Unknown race '${raceId}'.`);
-      if (!findDriver(driverId)) return fail(`Unknown driver '${driverId}'.`);
-      return ok({ raceId, driverId, laps: lapTimes(race, driverId) });
+      const driver = findDriver(driverId);
+      if (!driver) return fail(`Unknown driver '${driverId}'.`);
+      return teamDenied(extra, driver.teamId) ?? ok({ raceId, driverId, laps: lapTimes(race, driverId) });
     },
   );
 
   server.registerTool(
     "get_parts_inventory",
-    { description: "List a team's car parts with stock and unit cost.", inputSchema: { teamId } },
+    { description: "List a team's car parts with stock and unit cost (team-private).", inputSchema: { teamId } },
     async ({ teamId: id }, extra: Extra) =>
-      denied("get_parts_inventory", extra) ?? ok(parts.filter((p) => p.teamId === id)),
+      denied("get_parts_inventory", extra) ?? teamDenied(extra, id) ?? ok(parts.filter((p) => p.teamId === id)),
   );
 
   server.registerTool(
     "get_standings",
-    { description: "Get the driver and team championship standings across all races." },
+    { description: "Get the driver and team championship standings across all races. Competition-wide." },
     async (extra: Extra) => {
       const d = denied("get_standings", extra);
       if (d) return d;
@@ -175,7 +217,7 @@ export function registerTools(server: McpServer) {
       },
     },
     async ({ teamId: id, raceId, plannedStops, tires }, extra: Extra) => {
-      const d = denied("update_race_strategy", extra);
+      const d = denied("update_race_strategy", extra) ?? teamDenied(extra, id);
       if (d) return d;
       if (!findRace(raceId)) return fail(`Unknown race '${raceId}'.`);
       if (tires.length > plannedStops + 1) return fail("A strategy needs at most plannedStops + 1 tire stints.");
@@ -192,7 +234,7 @@ export function registerTools(server: McpServer) {
       inputSchema: { teamId, partId: z.string().describe("Part id like 'ferrari-p2'. Use get_parts_inventory."), quantity: z.number().int().min(1).max(20) },
     },
     async ({ teamId: id, partId, quantity }, extra: Extra) => {
-      const d = denied("order_part", extra);
+      const d = denied("order_part", extra) ?? teamDenied(extra, id);
       if (d) return d;
       const part = parts.find((p) => p.id === partId && p.teamId === id);
       if (!part) return fail(`Unknown part '${partId}' for team '${id}'.`);
@@ -212,16 +254,20 @@ export function registerTools(server: McpServer) {
     "whoami",
     {
       description:
-        "Show which caller identity reached this server: user (sub), acting agent (act), client id and scopes from the validated token. Never returns the token itself.",
+        "Show which caller identity reached this server: user (sub), acting agent (act), client id, scopes and team access from the validated token. Never returns the token itself.",
     },
     async (extra: Extra) => {
       const claims = (extra.authInfo?.extra?.claims ?? {}) as Partial<CallerClaims>;
+      const access = teamAccess(extra);
       return ok({
         sub: claims.sub,
         act: claims.act ?? null,
         clientId: claims.cid,
         userId: claims.uid,
         scopes: claims.scopes ?? [],
+        teams: claims.teams ?? [],
+        teamScopingEnforced: access.enforced,
+        accessibleTeams: access.teams,
         issuer: claims.iss,
         audience: claims.aud,
         expiresAt: claims.exp,

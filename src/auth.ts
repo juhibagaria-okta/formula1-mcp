@@ -10,6 +10,10 @@ export interface AuthConfig {
   requiredScopes: string[];
   /** Reject tokens that do not name the acting agent (`act.sub`). Enforces "user plus agent". */
   requireActor?: boolean;
+  /** Restrict team-specific tools to the teams named in the token's team claim. */
+  enforceTeamScoping?: boolean;
+  /** Name of the token claim that carries the user's team(s). Defaults to "team". */
+  teamClaim?: string;
   /** Override for tests. Defaults to `${issuer}/v1/keys`. */
   jwksUri?: string;
   /** Local development only. Skips validation entirely. */
@@ -28,6 +32,8 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
     audience,
     requiredScopes: (env.REQUIRED_SCOPES ?? "").split(/[\s,]+/).filter(Boolean),
     requireActor: env.REQUIRE_ACTOR === "true",
+    enforceTeamScoping: env.ENFORCE_TEAM_SCOPING === "true",
+    teamClaim: env.TEAM_CLAIM || "team",
     jwksUri: env.JWKS_URI || undefined,
     disabled,
   };
@@ -43,6 +49,8 @@ export interface CallerClaims {
   aud?: unknown;
   exp?: number;
   scopes: string[];
+  /** Team ids from the team claim: "ferrari", "mclaren", or "all". Empty when absent. */
+  teams: string[];
 }
 
 function scopesOf(payload: JWTPayload): string[] {
@@ -53,8 +61,15 @@ function scopesOf(payload: JWTPayload): string[] {
   return [];
 }
 
-export function claimsOf(payload: JWTPayload): CallerClaims {
+function teamsOf(payload: JWTPayload, teamClaim: string): string[] {
+  const raw = payload[teamClaim];
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\s,]+/) : [];
+  return list.map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+}
+
+export function claimsOf(payload: JWTPayload, teamClaim = "team"): CallerClaims {
   return {
+    teams: teamsOf(payload, teamClaim),
     sub: payload.sub,
     act: payload.act,
     cid: typeof payload.cid === "string" ? payload.cid : undefined,
@@ -78,7 +93,7 @@ export function bearerAuth(config: AuthConfig) {
 
   return async (req: Request, res: Response, next: NextFunction) => {
     if (config.disabled) {
-      (req as any).auth = { token: "", clientId: "local-dev", scopes: ["f1:read", "f1:write"], extra: { claims: { sub: "local-dev", scopes: ["f1:read", "f1:write"] } } };
+      (req as any).auth = { token: "", clientId: "local-dev", scopes: ["f1:read", "f1:write"], extra: { claims: { sub: "local-dev", scopes: ["f1:read", "f1:write"], teams: ["all"] }, enforceTeamScoping: false } };
       return next();
     }
 
@@ -91,7 +106,7 @@ export function bearerAuth(config: AuthConfig) {
         issuer: config.issuer,
         audience: config.audience,
       });
-      const claims = claimsOf(payload);
+      const claims = claimsOf(payload, config.teamClaim);
       if (config.requireActor && !hasActorSub(claims.act)) {
         return unauthorized(res, "invalid_token", "token must name the acting agent (act.sub)", 403);
       }
@@ -103,7 +118,7 @@ export function bearerAuth(config: AuthConfig) {
         clientId: claims.cid ?? "unknown",
         scopes: claims.scopes,
         expiresAt: claims.exp,
-        extra: { claims },
+        extra: { claims, enforceTeamScoping: config.enforceTeamScoping === true },
       };
       next();
     } catch {

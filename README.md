@@ -24,6 +24,25 @@ Six scopes in total: the broad `f1:read` and `f1:write`, and four fine-grained o
 
 Leave `REQUIRED_SCOPES` empty when using fine-grained scopes, since it requires every listed scope on every token.
 
+## Per-team access (optional)
+
+With `ENFORCE_TEAM_SCOPING=true`, a Ferrari user only sees Ferrari data and a McLaren user only sees McLaren data. This is driven by a **claim** in the token (default name `team`), not by a scope. Scopes still apply on top: a user needs both the right scope and the right team.
+
+Accepted claim values (string, space/comma separated string, or array): `ferrari`, `mclaren`, `all`. Anything else is ignored. If enforcement is on and the token has no usable team claim, team-specific tools are denied.
+
+| Tool | Team-restricted? |
+|---|---|
+| `get_team`, `list_drivers`, `get_driver_stats` | yes |
+| `get_lap_times`, `get_parts_inventory` | yes |
+| `update_race_strategy`, `order_part` | yes |
+| `list_teams` | filtered to your teams |
+| `get_race_results`, `get_standings` | no, competition-wide and public |
+| `whoami` | no, and it shows your team access |
+
+Which tools count as team-private is decided in `src/tools.ts` (`teamDenied` calls), so it is easy to change.
+
+**Okta side (to verify in your tenant):** add a custom claim named `team` to the custom authorization server's access tokens, with a value derived from the user's group membership or a profile attribute, for example groups `f1-ferrari`, `f1-mclaren`, and `f1-all` mapped to `ferrari`, `mclaren`, and `all`. Whether this claim survives the gateway's token exchange is unverified: call `whoami` through the gateway and check `teams`.
+
 ## Configuration (environment variables)
 
 | Variable | Required | Purpose |
@@ -32,6 +51,8 @@ Leave `REQUIRED_SCOPES` empty when using fine-grained scopes, since it requires 
 | `MCP_AUDIENCE` | yes | Expected `aud`, e.g. `api://formula1-mcp` |
 | `REQUIRED_SCOPES` | no | Scopes every token must carry (space or comma separated) |
 | `REQUIRE_ACTOR` | no | `true` rejects tokens that don't name the acting agent (`act.sub`), enforcing user plus agent. Turn on after `whoami` confirms Okta sends `act` |
+| `ENFORCE_TEAM_SCOPING` | no | `true` limits team-specific tools to the teams in the token's team claim. See "Per-team access" below. Default off |
+| `TEAM_CLAIM` | no | Name of the token claim holding the user's team(s). Defaults to `team` |
 | `PORT` | no | Defaults to 3000 |
 | `AUTH_DISABLED` | no | `true` turns token validation off. **Local development only.** |
 
