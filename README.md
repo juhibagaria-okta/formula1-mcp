@@ -9,18 +9,20 @@ A mock **Formula 1** MCP server (Ferrari vs McLaren) for testing Okta's Agent Ga
 
 ## Tools
 
-| Tool | Scope | Description |
+| Tool | Scopes (any one allows it) | Description |
 |---|---|---|
 | `list_teams`, `get_team` | `f1:read` | Team info |
 | `list_drivers`, `get_driver_stats` | `f1:read` | Drivers and season stats |
 | `get_race_results`, `get_lap_times` | `f1:read` | Race data |
-| `get_parts_inventory` | `f1:read` | Car parts stock |
-| `get_standings` | `f1:read` | Driver and team standings |
-| `update_race_strategy` | `f1:write` | Set pit stops and tires (in-memory) |
-| `order_part` | `f1:write` | Place a fake parts order |
+| `get_standings` | `f1:standings:read`, `f1:read` | Driver and team standings |
+| `get_parts_inventory` | `f1:parts:read`, `f1:read` | Car parts stock |
+| `update_race_strategy` | `f1:strategy:write`, `f1:write` | Set pit stops and tires (in-memory) |
+| `order_part` | `f1:parts:order`, `f1:write` | Place a fake parts order |
 | `whoami` | any valid token | Shows `sub`, `act`, client id, scopes from the token |
 
-Tool-to-scope mapping lives in one table: `TOOL_SCOPES` in `src/tools.ts`.
+Six scopes in total: the broad `f1:read` and `f1:write`, and four fine-grained ones. A fine-grained scope allows only its own tool, and the broad scopes still cover everything in their group, so you can start with the broad ones and tighten later without code changes. Tool-to-scope mapping lives in one table: `TOOL_SCOPES` in `src/tools.ts`.
+
+Leave `REQUIRED_SCOPES` empty when using fine-grained scopes, since it requires every listed scope on every token.
 
 ## Configuration (environment variables)
 
@@ -61,4 +63,4 @@ The smoke test builds the server, starts a local JWKS endpoint, signs test token
 
 ## Okta side (summary)
 
-Custom authorization server with audience `api://formula1-mcp` and scopes `f1:read` and `f1:write`. See `../docs/OKTA_SETUP.md`.
+Custom authorization server with audience `api://formula1-mcp` and scopes `f1:read`, `f1:write`, `f1:standings:read`, `f1:parts:read`, `f1:parts:order`, and `f1:strategy:write`. See `../docs/OKTA_SETUP.md`.

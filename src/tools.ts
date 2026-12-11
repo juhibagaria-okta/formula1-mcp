@@ -22,19 +22,28 @@ import {
 export const SCOPE_READ = "f1:read";
 export const SCOPE_WRITE = "f1:write";
 
-/** Tool name -> scope required. Change scopes here only. */
-export const TOOL_SCOPES: Record<string, string | null> = {
-  list_teams: SCOPE_READ,
-  get_team: SCOPE_READ,
-  list_drivers: SCOPE_READ,
-  get_driver_stats: SCOPE_READ,
-  get_race_results: SCOPE_READ,
-  get_lap_times: SCOPE_READ,
-  get_parts_inventory: SCOPE_READ,
-  get_standings: SCOPE_READ,
-  update_race_strategy: SCOPE_WRITE,
-  order_part: SCOPE_WRITE,
-  whoami: null, // any valid token
+// Fine-grained scopes. Each is an alternative to the broad f1:read / f1:write.
+export const SCOPE_STANDINGS_READ = "f1:standings:read";
+export const SCOPE_PARTS_READ = "f1:parts:read";
+export const SCOPE_PARTS_ORDER = "f1:parts:order";
+export const SCOPE_STRATEGY_WRITE = "f1:strategy:write";
+
+/**
+ * Tool name -> scopes that allow it (any one is enough). null = any valid token.
+ * Change scopes here only. Broad scopes keep working, so v1 setups don't break.
+ */
+export const TOOL_SCOPES: Record<string, string[] | null> = {
+  list_teams: [SCOPE_READ],
+  get_team: [SCOPE_READ],
+  list_drivers: [SCOPE_READ],
+  get_driver_stats: [SCOPE_READ],
+  get_race_results: [SCOPE_READ],
+  get_lap_times: [SCOPE_READ],
+  get_standings: [SCOPE_STANDINGS_READ, SCOPE_READ],
+  get_parts_inventory: [SCOPE_PARTS_READ, SCOPE_READ],
+  update_race_strategy: [SCOPE_STRATEGY_WRITE, SCOPE_WRITE],
+  order_part: [SCOPE_PARTS_ORDER, SCOPE_WRITE],
+  whoami: null,
 };
 
 type Extra = { authInfo?: { scopes?: string[]; extra?: Record<string, unknown> } };
@@ -47,10 +56,12 @@ const fail = (message: string): CallToolResult => ({ isError: true, content: [{ 
 
 /** Returns an error result if the caller's token lacks the scope this tool needs. */
 function denied(tool: string, extra: Extra): CallToolResult | undefined {
-  const needed = TOOL_SCOPES[tool];
-  if (!needed) return undefined;
+  const allowed = TOOL_SCOPES[tool];
+  if (!allowed) return undefined;
   const scopes = extra.authInfo?.scopes ?? [];
-  return scopes.includes(needed) ? undefined : fail(`Forbidden: tool '${tool}' requires scope '${needed}'.`);
+  return allowed.some((s) => scopes.includes(s))
+    ? undefined
+    : fail(`Forbidden: tool '${tool}' requires one of these scopes: ${allowed.join(", ")}.`);
 }
 
 export function registerTools(server: McpServer) {

@@ -86,6 +86,21 @@ check("update_race_strategy works", text(strat).includes("plannedStops"), text(s
 
 const who = JSON.parse(text(await call(readTok, "whoami")));
 check("whoami shows sub, act and scopes", who.sub === "alice@example.com" && who.act?.sub === "formula1-agent" && who.scopes.includes("f1:read"), JSON.stringify(who));
+// fine-grained scopes
+const ordersOnly = await mint({ scp: ["f1:parts:order"], cid: "agent-client" });
+check("f1:parts:order allows order_part", text(await call(ordersOnly, "order_part", { teamId: "mclaren", partId: "mclaren-p2", quantity: 1 })).includes("ORD-"));
+check("f1:parts:order does not allow update_race_strategy", (await call(ordersOnly, "update_race_strategy", { teamId: "mclaren", raceId: "r1", plannedStops: 1, tires: ["soft", "hard"] })).body?.result?.isError === true);
+check("f1:parts:order does not allow reads", (await call(ordersOnly, "list_teams")).body?.result?.isError === true);
+const stratOnly = await mint({ scp: ["f1:strategy:write"], cid: "agent-client" });
+check("f1:strategy:write allows update_race_strategy", text(await call(stratOnly, "update_race_strategy", { teamId: "ferrari", raceId: "r1", plannedStops: 1, tires: ["soft", "hard"] })).includes("plannedStops"));
+check("f1:strategy:write does not allow order_part", (await call(stratOnly, "order_part", { teamId: "ferrari", partId: "ferrari-p2", quantity: 1 })).body?.result?.isError === true);
+const standingsOnly = await mint({ scp: ["f1:standings:read"], cid: "agent-client" });
+check("f1:standings:read allows get_standings", text(await call(standingsOnly, "get_standings")).includes("drivers"));
+check("f1:standings:read does not allow get_parts_inventory", (await call(standingsOnly, "get_parts_inventory", { teamId: "ferrari" })).body?.result?.isError === true);
+const partsRead = await mint({ scp: ["f1:parts:read"], cid: "agent-client" });
+check("f1:parts:read allows get_parts_inventory", text(await call(partsRead, "get_parts_inventory", { teamId: "ferrari" })).includes("Front wing"));
+check("f1:parts:read does not allow get_standings", (await call(partsRead, "get_standings")).body?.result?.isError === true);
+
 check("whoami never returns the token", !text(await call(readTok, "whoami")).includes(readTok));
 
 check("GET /mcp -> 405", (await fetch(`${base}/mcp`)).status === 405);
