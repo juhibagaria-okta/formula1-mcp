@@ -14,5 +14,7 @@ services:
         sync: false   # custom authorization server issuer, set in the Render dashboard
       - key: MCP_AUDIENCE
         value: api://formula1-mcp
+      - key: ENFORCE_TEAM_SCOPING
+        value: "true"
       - key: REQUIRED_SCOPES
         value: ""
