@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: formula1-mcp
+    runtime: node
+    # The free plan sleeps when idle and can time out the Okta gateway. Starter avoids that.
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: OKTA_ISSUER
+        sync: false   # custom authorization server issuer, set in the Render dashboard
+      - key: MCP_AUDIENCE
+        value: api://formula1-mcp
+      - key: REQUIRED_SCOPES
+        value: ""

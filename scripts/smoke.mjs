@@ -1,0 +1,111 @@
+// Smoke test: local JWKS + signed tokens, no Okta needed. Run with `npm run smoke`.
+import http from "node:http";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+
+const AUDIENCE = "api://formula1-mcp";
+const { publicKey, privateKey } = await generateKeyPair("RS256");
+const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256", use: "sig" };
+
+const jwksServer = http.createServer((_req, res) => {
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ keys: [jwk] }));
+});
+await new Promise((r) => jwksServer.listen(0, r));
+const issuer = "https://issuer.test/oauth2/aus-test";
+const jwksUri = `http://127.0.0.1:${jwksServer.address().port}/keys`;
+
+const { createApp } = await import("../dist/app.js");
+const app = createApp({ issuer, audience: AUDIENCE, requiredScopes: [], jwksUri, disabled: false });
+const appServer = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+const base = `http://127.0.0.1:${appServer.address().port}`;
+
+const mint = (claims, opts = {}) =>
+  new SignJWT(claims)
+    .setProtectedHeader({ alg: "RS256", kid: "test" })
+    .setIssuer(opts.issuer ?? issuer)
+    .setAudience(opts.audience ?? AUDIENCE)
+    .setSubject("alice@example.com")
+    .setExpirationTime(opts.exp ?? "5m")
+    .sign(privateKey);
+
+let n = 0;
+let failed = 0;
+const check = (name, cond, extra = "") => {
+  n++;
+  if (!cond) failed++;
+  console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : "  " + extra}`);
+};
+
+const rpc = async (token, method, params = {}, id = 1) => {
+  const r = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+  });
+  const text = await r.text();
+  let body;
+  try { body = JSON.parse(text); } catch { body = text; }
+  return { status: r.status, body };
+};
+const call = (token, name, args = {}) => rpc(token, "tools/call", { name, arguments: args });
+const text = (r) => r.body?.result?.content?.[0]?.text ?? "";
+
+const readTok = await mint({ scp: ["f1:read"], cid: "agent-client", act: { sub: "formula1-agent" } });
+const writeTok = await mint({ scp: ["f1:read", "f1:write"], cid: "agent-client" });
+
+// health
+check("GET /health", (await (await fetch(`${base}/health`)).json()).status === "ok");
+
+// auth
+check("no token -> 401", (await rpc(null, "tools/list")).status === 401);
+check("garbage token -> 401", (await rpc("not.a.jwt", "tools/list")).status === 401);
+check("wrong audience -> 401", (await rpc(await mint({ scp: ["f1:read"] }, { audience: "api://other" }), "tools/list")).status === 401);
+check("wrong issuer -> 401", (await rpc(await mint({ scp: ["f1:read"] }, { issuer: "https://evil.test" }), "tools/list")).status === 401);
+check("expired token -> 401", (await rpc(await mint({ scp: ["f1:read"] }, { exp: Math.floor(Date.now() / 1000) - 60 }), "tools/list")).status === 401);
+
+// tools
+const list = await rpc(readTok, "tools/list");
+const names = (list.body?.result?.tools ?? []).map((t) => t.name);
+check("tools/list returns 11 tools", names.length === 11, JSON.stringify(names));
+
+check("read tool works with f1:read", text(await call(readTok, "list_teams")).includes("ferrari"));
+check("standings works", text(await call(readTok, "get_standings")).includes("drivers"));
+check("race results", text(await call(readTok, "get_race_results", { raceId: "r1" })).includes("Desert Grand Prix"));
+check("unknown driver is a tool error", (await call(readTok, "get_driver_stats", { driverId: "nope" })).body?.result?.isError === true);
+
+const denied = await call(readTok, "order_part", { teamId: "ferrari", partId: "ferrari-p2", quantity: 1 });
+check("write tool denied without f1:write", denied.body?.result?.isError === true && text(denied).includes("f1:write"), text(denied));
+const allowed = await call(writeTok, "order_part", { teamId: "ferrari", partId: "ferrari-p2", quantity: 2 });
+check("write tool works with f1:write", text(allowed).includes("ORD-") && text(allowed).includes("360000"), text(allowed));
+const strat = await call(writeTok, "update_race_strategy", { teamId: "mclaren", raceId: "r2", plannedStops: 2, tires: ["soft", "medium", "hard"] });
+check("update_race_strategy works", text(strat).includes("plannedStops"), text(strat));
+
+const who = JSON.parse(text(await call(readTok, "whoami")));
+check("whoami shows sub, act and scopes", who.sub === "alice@example.com" && who.act?.sub === "formula1-agent" && who.scopes.includes("f1:read"), JSON.stringify(who));
+check("whoami never returns the token", !text(await call(readTok, "whoami")).includes(readTok));
+
+check("GET /mcp -> 405", (await fetch(`${base}/mcp`)).status === 405);
+
+// REQUIRE_ACTOR: the server insists on user (sub) plus agent (act.sub)
+const strictApp = createApp({ issuer, audience: AUDIENCE, requiredScopes: [], jwksUri, requireActor: true, disabled: false });
+const strictServer = await new Promise((r) => { const s = strictApp.listen(0, () => r(s)); });
+const strictBase = `http://127.0.0.1:${strictServer.address().port}`;
+const strictRpc = (token) =>
+  fetch(`${strictBase}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+check("REQUIRE_ACTOR rejects token without act", (await strictRpc(writeTok)).status === 403);
+check("REQUIRE_ACTOR rejects act without sub", (await strictRpc(await mint({ scp: ["f1:read"], act: {} }))).status === 403);
+check("REQUIRE_ACTOR accepts user + agent token", (await strictRpc(readTok)).status === 200);
+strictServer.close();
+
+console.log(`\n${n - failed}/${n} checks passed`);
+appServer.close();
+jwksServer.close();
+process.exit(failed ? 1 : 0);

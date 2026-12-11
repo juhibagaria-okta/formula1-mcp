@@ -1,0 +1,121 @@
+import type { NextFunction, Request, Response } from "express";
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+
+export interface AuthConfig {
+  /** Okta custom authorization server issuer URL, e.g. https://example.okta.com/oauth2/aus123 */
+  issuer: string;
+  /** Expected `aud` claim, e.g. api://formula1-mcp */
+  audience: string;
+  /** Scopes the token must carry to be accepted at all (optional). */
+  requiredScopes: string[];
+  /** Reject tokens that do not name the acting agent (`act.sub`). Enforces "user plus agent". */
+  requireActor?: boolean;
+  /** Override for tests. Defaults to `${issuer}/v1/keys`. */
+  jwksUri?: string;
+  /** Local development only. Skips validation entirely. */
+  disabled: boolean;
+}
+
+export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
+  const disabled = env.AUTH_DISABLED === "true";
+  const issuer = env.OKTA_ISSUER ?? "";
+  const audience = env.MCP_AUDIENCE ?? "";
+  if (!disabled && (!issuer || !audience)) {
+    throw new Error("OKTA_ISSUER and MCP_AUDIENCE are required (or set AUTH_DISABLED=true for local development only).");
+  }
+  return {
+    issuer,
+    audience,
+    requiredScopes: (env.REQUIRED_SCOPES ?? "").split(/[\s,]+/).filter(Boolean),
+    requireActor: env.REQUIRE_ACTOR === "true",
+    jwksUri: env.JWKS_URI || undefined,
+    disabled,
+  };
+}
+
+export interface CallerClaims {
+  sub?: string;
+  /** RFC 8693 actor claim, present when an agent acts on behalf of the user. */
+  act?: unknown;
+  cid?: string;
+  uid?: string;
+  iss?: string;
+  aud?: unknown;
+  exp?: number;
+  scopes: string[];
+}
+
+function scopesOf(payload: JWTPayload): string[] {
+  const scp = payload.scp;
+  if (Array.isArray(scp)) return scp.map(String);
+  if (typeof scp === "string") return scp.split(" ").filter(Boolean);
+  if (typeof payload.scope === "string") return payload.scope.split(" ").filter(Boolean);
+  return [];
+}
+
+export function claimsOf(payload: JWTPayload): CallerClaims {
+  return {
+    sub: payload.sub,
+    act: payload.act,
+    cid: typeof payload.cid === "string" ? payload.cid : undefined,
+    uid: typeof payload.uid === "string" ? payload.uid : undefined,
+    iss: payload.iss,
+    aud: payload.aud,
+    exp: payload.exp,
+    scopes: scopesOf(payload),
+  };
+}
+
+function hasActorSub(act: unknown): boolean {
+  return typeof act === "object" && act !== null && typeof (act as { sub?: unknown }).sub === "string";
+}
+
+/** Express middleware: validates the Bearer token and attaches `req.auth` (read by the MCP SDK). */
+export function bearerAuth(config: AuthConfig) {
+  const jwks = config.disabled
+    ? undefined
+    : createRemoteJWKSet(new URL(config.jwksUri ?? `${config.issuer.replace(/\/$/, "")}/v1/keys`));
+
+  return async (req: Request, res: Response, next: NextFunction) => {
+    if (config.disabled) {
+      (req as any).auth = { token: "", clientId: "local-dev", scopes: ["f1:read", "f1:write"], extra: { claims: { sub: "local-dev", scopes: ["f1:read", "f1:write"] } } };
+      return next();
+    }
+
+    const header = req.header("authorization") ?? "";
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    if (!match) return unauthorized(res, "missing_token");
+
+    try {
+      const { payload } = await jwtVerify(match[1], jwks!, {
+        issuer: config.issuer,
+        audience: config.audience,
+      });
+      const claims = claimsOf(payload);
+      if (config.requireActor && !hasActorSub(claims.act)) {
+        return unauthorized(res, "invalid_token", "token must name the acting agent (act.sub)", 403);
+      }
+      const missing = config.requiredScopes.filter((s) => !claims.scopes.includes(s));
+      if (missing.length) return unauthorized(res, "insufficient_scope", `missing scope: ${missing.join(" ")}`, 403);
+
+      (req as any).auth = {
+        token: match[1],
+        clientId: claims.cid ?? "unknown",
+        scopes: claims.scopes,
+        expiresAt: claims.exp,
+        extra: { claims },
+      };
+      next();
+    } catch {
+      // Do not leak validation details to callers.
+      unauthorized(res, "invalid_token");
+    }
+  };
+}
+
+function unauthorized(res: Response, error: string, description?: string, status = 401) {
+  res
+    .status(status)
+    .set("WWW-Authenticate", `Bearer error="${error}"${description ? `, error_description="${description}"` : ""}`)
+    .json({ error, ...(description ? { error_description: description } : {}) });
+}
