@@ -80,7 +80,7 @@ The smoke test builds the server, starts a local JWKS endpoint, signs test token
 3. Set `OKTA_ISSUER` in the dashboard.
 4. Register `https://<your-service>.onrender.com/mcp` as an MCP server in Okta.
 
-`render.yaml` uses the Starter plan because the free tier sleeps and can time out the gateway.
+`render.yaml` uses the free plan (it sleeps when idle, so wake it with a request to /health before demos); switch to starter for always-on.
 
 ## Okta side (summary)
 

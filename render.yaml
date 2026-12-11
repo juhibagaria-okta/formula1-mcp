@@ -2,8 +2,8 @@ services:
   - type: web
     name: formula1-mcp
     runtime: node
-    # The free plan sleeps when idle and can time out the Okta gateway. Starter avoids that.
-    plan: starter
+    # Free plan sleeps when idle (about 50s cold start). Switch to starter for always-on.
+    plan: free
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health
