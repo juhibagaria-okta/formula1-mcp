@@ -1,11 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from "jose";
 
 export interface AuthConfig {
   /** Okta custom authorization server issuer URL, e.g. https://example.okta.com/oauth2/aus123 */
   issuer: string;
-  /** Expected `aud` claim, e.g. api://formula1-mcp */
-  audience: string;
+  /** Accepted `aud` value(s), e.g. api://formula1-mcp. A token is accepted if its aud matches any of them. */
+  audience: string | string[];
   /** Scopes the token must carry to be accepted at all (optional). */
   requiredScopes: string[];
   /** Reject tokens that do not name the acting agent (`act.sub`). Enforces "user plus agent". */
@@ -23,8 +23,10 @@ export interface AuthConfig {
 export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
   const disabled = env.AUTH_DISABLED === "true";
   const issuer = env.OKTA_ISSUER ?? "";
-  const audience = env.MCP_AUDIENCE ?? "";
-  if (!disabled && (!issuer || !audience)) {
+  // MCP_AUDIENCE may hold several values separated by commas or spaces.
+  const audiences = (env.MCP_AUDIENCE ?? "").split(/[\s,]+/).filter(Boolean);
+  const audience = audiences.length > 1 ? audiences : (audiences[0] ?? "");
+  if (!disabled && (!issuer || audiences.length === 0)) {
     throw new Error("OKTA_ISSUER and MCP_AUDIENCE are required (or set AUTH_DISABLED=true for local development only).");
   }
   return {
@@ -121,11 +123,29 @@ export function bearerAuth(config: AuthConfig) {
         extra: { claims, enforceTeamScoping: config.enforceTeamScoping === true },
       };
       next();
-    } catch {
-      // Do not leak validation details to callers.
+    } catch (err) {
+      // Log why, for the operator. Never log the token itself. Callers only see a generic error.
+      logRejection(match[1], err);
       unauthorized(res, "invalid_token");
     }
   };
+}
+
+/** Logs the rejection reason plus the token's unverified iss/aud/sub-less metadata, never the token. */
+function logRejection(token: string, err: unknown) {
+  let iss: unknown;
+  let aud: unknown;
+  try {
+    const p = decodeJwt(token);
+    iss = p.iss;
+    aud = p.aud;
+  } catch {
+    // Not a decodable JWT.
+  }
+  const e = err as { code?: string; claim?: string; message?: string };
+  console.warn(
+    `token rejected: code=${e.code ?? "unknown"} claim=${e.claim ?? "-"} message="${e.message ?? ""}" iss=${JSON.stringify(iss)} aud=${JSON.stringify(aud)}`,
+  );
 }
 
 function unauthorized(res: Response, error: string, description?: string, status = 401) {

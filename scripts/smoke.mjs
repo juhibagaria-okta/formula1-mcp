@@ -120,6 +120,20 @@ check("REQUIRE_ACTOR rejects act without sub", (await strictRpc(await mint({ scp
 check("REQUIRE_ACTOR accepts user + agent token", (await strictRpc(readTok)).status === 200);
 strictServer.close();
 
+// Several accepted audiences (MCP_AUDIENCE can list more than one)
+const multiApp = createApp({ issuer, audience: [AUDIENCE, "https://example.test/mcp"], requiredScopes: [], jwksUri, disabled: false });
+const multiServer = await new Promise((r) => { const s = multiApp.listen(0, () => r(s)); });
+const multiRpc = (token) =>
+  fetch(`http://127.0.0.1:${multiServer.address().port}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+check("multi-audience accepts first audience", (await multiRpc(readTok)).status === 200);
+check("multi-audience accepts second audience", (await multiRpc(await mint({ scp: ["f1:read"] }, { audience: "https://example.test/mcp" }))).status === 200);
+check("multi-audience still rejects others", (await multiRpc(await mint({ scp: ["f1:read"] }, { audience: "api://other" }))).status === 401);
+multiServer.close();
+
 // Per-team scoping: ENFORCE_TEAM_SCOPING with a "team" claim
 const teamApp = createApp({ issuer, audience: AUDIENCE, requiredScopes: [], jwksUri, enforceTeamScoping: true, teamClaim: "team", disabled: false });
 const teamServer = await new Promise((r) => { const s = teamApp.listen(0, () => r(s)); });

@@ -13,7 +13,7 @@ services:
       - key: OKTA_ISSUER
         sync: false   # custom authorization server issuer, set in the Render dashboard
       - key: MCP_AUDIENCE
-        value: api://formula1-mcp
+        value: "api://formula1-mcp,https://formula1-mcp-r38v.onrender.com/mcp"
       - key: ENFORCE_TEAM_SCOPING
         value: "true"
       - key: REQUIRED_SCOPES

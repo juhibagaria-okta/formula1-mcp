@@ -48,7 +48,7 @@ Which tools count as team-private is decided in `src/tools.ts` (`teamDenied` cal
 | Variable | Required | Purpose |
 |---|---|---|
 | `OKTA_ISSUER` | yes | Custom authorization server issuer, e.g. `https://your-org.okta.com/oauth2/<id>` |
-| `MCP_AUDIENCE` | yes | Expected `aud`, e.g. `api://formula1-mcp` |
+| `MCP_AUDIENCE` | yes | Accepted `aud` value(s), e.g. `api://formula1-mcp`. Separate several with commas |
 | `REQUIRED_SCOPES` | no | Scopes every token must carry (space or comma separated) |
 | `REQUIRE_ACTOR` | no | `true` rejects tokens that don't name the acting agent (`act.sub`), enforcing user plus agent. Turn on after `whoami` confirms Okta sends `act` |
 | `ENFORCE_TEAM_SCOPING` | no | `true` limits team-specific tools to the teams in the token's team claim. See "Per-team access" below. Default off |
